@@ -286,11 +286,12 @@ export function createGpuNBody(gl, ic, { softening = 0.05 } = {}) {
         if (status === gl.WAIT_FAILED) { gl.deleteSync(fence); fence = null; }
         return null;
       }
-      gl.deleteSync(fence); fence = null;
+      // Read before the fence goes, so the browser can serve the copy it kept for this read.
       const m = 4 * width * height, all = new Float32Array(3 * m);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, all);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.deleteSync(fence); fence = null;
       return { pos: all.subarray(0, m), vel: all.subarray(m, 2 * m), force: all.subarray(2 * m), ...readMeta };
     },
     dispose() {

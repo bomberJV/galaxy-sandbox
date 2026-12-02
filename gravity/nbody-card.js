@@ -169,7 +169,8 @@ export function createCardDrawing(gl, { colors, background }) {
 
   // Labels, the "building" text and the divider: 2D canvas, redrawn only when they change.
   const overlay = document.createElement('canvas');
-  const octx = overlay.getContext('2d');
+  // Kept in memory rather than on the card, so handing it to the card needs no read back.
+  const octx = overlay.getContext('2d', { willReadFrequently: true });
   const overlayTex = gl.createTexture();
   const emptyVao = gl.createVertexArray();
   let overlayKey = '';
