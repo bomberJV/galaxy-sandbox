@@ -265,7 +265,10 @@ export function createGpuNBody(gl, ic, { softening = 0.05 } = {}) {
       gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
       if (!forcesValid) computeForces();
       const bytes = 16 * width * height;
-      if (!pbo) { pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 3 * bytes, gl.STREAM_READ); }
+      // STREAM_COPY, not STREAM_READ: Chrome keeps a spare copy of READ buffers for a faster read that
+      // WebGL's getBufferSubData does not use (the read took the same 0.2 ms either way), then warns
+      // when the next copy throws it away.
+      if (!pbo) { pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 3 * bytes, gl.STREAM_COPY); }
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
       [pos[cur], vel[cur], acc].forEach((tex, k) => {
         target(tex);
@@ -286,7 +289,6 @@ export function createGpuNBody(gl, ic, { softening = 0.05 } = {}) {
         if (status === gl.WAIT_FAILED) { gl.deleteSync(fence); fence = null; }
         return null;
       }
-      // Read before the fence goes, so the browser can serve the copy it kept for this read.
       const m = 4 * width * height, all = new Float32Array(3 * m);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
       gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, all);

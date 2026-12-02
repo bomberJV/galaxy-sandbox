@@ -169,7 +169,7 @@ export function createCardDrawing(gl, { colors, background }) {
 
   // Labels, the "building" text and the divider: 2D canvas, redrawn only when they change.
   const overlay = document.createElement('canvas');
-  // Kept in memory rather than on the card, so handing it to the card needs no read back.
+  // Kept in memory rather than on the card, so its pixels can be read without a stall.
   const octx = overlay.getContext('2d', { willReadFrequently: true });
   const overlayTex = gl.createTexture();
   const emptyVao = gl.createVertexArray();
@@ -186,7 +186,8 @@ export function createCardDrawing(gl, { colors, background }) {
     paint(octx);
     gl.bindTexture(gl.TEXTURE_2D, overlayTex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, overlay);
+    // From the pixels in memory: handing the card the canvas itself stalled on a read back.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, octx.getImageData(0, 0, W, H));
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
