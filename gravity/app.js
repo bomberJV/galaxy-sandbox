@@ -1,4 +1,5 @@
 import { observeCanvasSize } from './canvas-size.js';
+import { full } from './full.js';
 import {STEP,SCENARIOS,createSystem,comparisonFrom,makeProbe,cloneParticles,advanceSystem,sampleTrails,circularSpeed,medianRadius,makeRandom} from './physics.js';
 
 const $=selector=>document.querySelector(selector);
@@ -16,6 +17,8 @@ let paused=motion.matches,speed=4,launchKind='circular',probeId=0,branchTime=0;
 let width=0,height=0,yaw=.22,tilt=.91,zoom=1,drag=null,visible=true;
 let raf=0,last=0,accumulator=0,ticks=0,lastReadout=-Infinity,dirty=true;
 const random=makeRandom(3298);
+// Tracer paths keep the latest 42 simulation units: every fifth step, or with ?full=tracers (hub #535) every step.
+const trailEvery=full.has('tracers')?1:5,trailPoints=420*5/trailEvery;
 const background=Array.from({length:100},()=>[random(),random(),random()]);
 
 function panels(){
@@ -141,7 +144,7 @@ function frame(now){
   raf=0;const elapsed=last?Math.min((now-last)/1000,.1):0;last=now;
   if(!paused&&visible&&!document.hidden){
     accumulator=Math.min(accumulator+elapsed*speed,STEP*64);
-    let count=0;while(accumulator>=STEP&&count<64){advanceSystem(system);if(other)advanceSystem(other);accumulator-=STEP;count++;ticks++;if(ticks%5===0){sampleTrails(system);if(other)sampleTrails(other);}}
+    let count=0;while(accumulator>=STEP&&count<64){advanceSystem(system);if(other)advanceSystem(other);accumulator-=STEP;count++;ticks++;if(ticks%trailEvery===0){sampleTrails(system,trailPoints);if(other)sampleTrails(other,trailPoints);}}
     dirty=true;updateReadouts();
   }
   if(dirty)draw();

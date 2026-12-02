@@ -85,6 +85,23 @@ Two disk galaxies with bulges and live (particle) dark-matter halos on a bound o
 
 All 175 SPARC galaxies (Lelli, McGaugh & Schombert 2016, AJ 152, 157), compiled by `tools/build_sparc.py` into `sparc-data.json`. Test-particle stars and gas start at the measured speeds; the field can be the one the measured curve implies, stars and gas only, or your own halo model. The fitting panel offers NFW, Burkert and pseudo-isothermal halos with a stellar mass-to-light slider (bulge M/L = 1.4 × disk). Fits use the dark-matter working paper's method (5 km/s error floor, log ρ and log r_s within [3, 11] × [−1.5, 2.5]) and reproduce all 200 of its NFW and Burkert χ² values. Challenge mode asks you to fit ten chosen galaxies to three stars (χ² per point ≤ 1.5) and keeps progress in browser storage.
 
+## On the graphics card (hub #535)
+
+Let it collapse and Collide draw on the graphics card where the browser offers WebGL 2 on real hardware (`nbody-card.js`, through the shared `studioCard` module in `shared/card.js`, a copy of the site's `/gpu/card.js`). The picture is the same as the 2D drawing: the same squares, colors and additive blending, each pixel covered by its share of a star. The 2D drawing stays as the fallback, used without WebGL 2, where WebGL would run in software, and with `?gpu=off` or `?gravity=2d`.
+
+The rest is behind preview switches, one per speed compromise, because each one changes the look and waits on Brandon's OK (`full.js`):
+
+| Address | What changes |
+| --- | --- |
+| `?full=exact` | The physics runs on the card too (`nbody-gpu.js`): direct summation, every star pulling on every other with no tree, in float32, and every step owed is taken, so the clock no longer slows when the device falls behind. The worker only builds the starting galaxy. |
+| `?full=counts` | Starts from the largest set of stars (6,000 in a disk, 6,000 in a collision) and steps down to 4,000 and 2,500 only when the gaps between frames say the card is behind (`studioCard.pacer`). Implies `exact`. The "fewer stars" note shows only when a device runs fewer. |
+| `?full=stars` | Real galaxies: 1,500 test stars on phones too. |
+| `?full=tracers` | Halo lab: tracer paths recorded every step, over the same 42 units. |
+| `?full=dpr` | The card's canvases at the device's own pixel density instead of at most 2. |
+| `?full=all` | Everything above. Switches combine with commas: `?full=exact,dpr`. |
+
+Precision: `node tools/gpu-precision.mjs` runs the standard experiments with the float64 tree code as the worker runs it, float64 direct summation and float32 direct summation on the card (headless Chrome with Playwright), and prints the energy, angular momentum and momentum drift of each. `node --test tests/card.test.mjs` checks the switches, the texture layout and that the card starts from the worker's galaxy. With `?perf`, the stages are in `gravityStages` in the console for timing a frame (`redraw()`, then `finish()`) or the card's steps (`timeSteps(n)`).
+
 ## Scope and limitations
 
 - **Halo lab:** tracers do not gravitate; the field is spherical; the initial spiral is an arrangement of points that winds up; the purple cloud represents the assumed halo, not observed emission.
@@ -101,6 +118,7 @@ All 175 SPARC galaxies (Lelli, McGaugh & Schombert 2016, AJ 152, 157), compiled 
 - `modes.js`, `modes.css`: tab switching and the Let it collapse / Collide controllers.
 - `nbody.js`, `ics.js`, `nbody-worker.js`: tree code, initial conditions and worker protocol.
 - `nbody-view.js`: shared renderer and worker driver for the N-body modes.
+- `nbody-card.js`, `nbody-gpu.js`, `full.js`: drawing and physics on the graphics card, and its preview switches.
 - `sparc.js`, `sparc-data.json`, `real-view.js`: SPARC data, mass models, fitting, scoring and the Real galaxies view.
 
 Eight automated tests check the force against the potential gradient, circular balance across presets, long-run orbital/angular-momentum stability, core convergence, repeatability, comparison isolation, the expected outward motion after halo removal, and bounded close-pass probe energy error. The N-body tests check tree forces against direct summation, energy and momentum conservation, bar formation without a halo and its absence with a heavy halo, merging with live halos against escape without them, and the worker protocol. The SPARC tests check the data against the raw files, reproduce the working paper's halo fits, and confirm every challenge is solvable. These tests cover the numerical model; browser rendering, controls, and device-specific behavior require separate manual checks. They are not a guarantee for every possible orbit.

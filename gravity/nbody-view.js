@@ -1,8 +1,17 @@
 import { observeCanvasSize } from './canvas-size.js';
+import { createCardDrawing } from './nbody-card.js';
+import { createGpuNBody, supported as physicsFits } from './nbody-gpu.js';
+import { barStrength, centreOf } from './nbody.js';
+import { full } from './full.js';
 /**
  * Renderer and worker driver for the self-gravitating modes.
  * One stage can show one or two panels side by side; each panel runs its own worker.
  * Particles are drawn as additive points; dark-matter particles are optional.
+ *
+ * On the graphics card (studioCard, hub #535) the same picture is drawn with WebGL 2
+ * (nbody-card.js). The 2D drawing below stays as the fallback: no WebGL 2, WebGL in software,
+ * ?gpu=off or ?gravity=2d. With ?full=exact the physics runs on the card too (nbody-gpu.js) and
+ * the worker only builds the starting galaxy; see full.js for the preview switches.
  */
 
 const COLORS = [
@@ -14,16 +23,49 @@ const COLORS = [
   ['#b78bc4', 0.22],  // 5 halo B
 ];
 const HALO_GROUPS = new Set([2, 5]);
+// ?full=counts: the largest set of stars first, then fewer while frames come too slowly.
+const TIERS = ['high', 'medium', 'low'];
 
 export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rate = (info) => info.tRot / 6, onFrame, onReady, onError }) {
-  const ctx = canvas.getContext('2d');
+  const bg = Array.from({ length: 90 }, (_, i) => [((i * 7919) % 997) / 997, ((i * 104729) % 991) / 991, ((i * 31) % 17) / 17]);
+  const card = typeof studioCard !== 'undefined' ? studioCard : null;
+  let gl = null, drawing = null, lost = false;
+  if (card) {
+    gl = card.context(canvas, {
+      name: 'gravity', smooth: false,
+      lost: () => { lost = true; },
+      // The card's own simulation is gone with the context, so it starts over.
+      restored: () => { lost = false; drawing = null; makeDrawing(); if (physicsOnCard && lastStart) start(...lastStart); dirty = true; request(); },
+    });
+    if (gl && !makeDrawing()) {
+      // The card cannot draw this; a canvas with a WebGL context cannot become 2D, so swap it.
+      gl = null;
+      const fresh = canvas.cloneNode(true);
+      canvas.replaceWith(fresh);
+      canvas = fresh;
+    }
+  }
+  function makeDrawing() {
+    try {
+      drawing = createCardDrawing(gl, { colors: COLORS, background: '#07100d' });
+      drawing.setDots(bg);
+      return true;
+    } catch (e) { drawing = null; return false; }
+  }
+  const ctx = gl ? null : canvas.getContext('2d');
+  const physicsOnCard = !!gl && full.has('exact') && physicsFits(gl);
+  const counts = physicsOnCard && full.has('counts');
+  const pacer = gl ? card.pacer({ steps: counts ? ['medium tier', 'low tier'] : [], onStep: () => { if (lastStart) start(...lastStart); } }) : null;
+  const timer = physicsOnCard ? card.timer(gl) : null;
+  let timedSteps = 0;
+  if (gl) card.surface('gravity ' + (canvas.id || ''), () => ({ on: !lost, level: pacer.level, step: pacer.step, typical: pacer.info.typical, ms: timer?.ms ?? null, density: gl.drawingBufferWidth / Math.max(1, width) }));
+  let lastStart = null;
   const stage = canvas.closest('.stage') || canvas.parentElement;
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let panels = [];               // {worker, n, group, pos, info, time, waiting, label, centre}
+  let panels = [];               // {worker, n, group, pos, info, time, waiting, label, centre}; on the card also {sim, owed, steps}
   let paused = motion.matches, speed = 1, showHalo = false;
   let yaw = 0.35, tilt = 0.95, zoom = 1, drag = null;
   let width = 0, height = 0, visible = true, raf = 0, last = 0, dirty = true;
-  const bg = Array.from({ length: 90 }, (_, i) => [((i * 7919) % 997) / 997, ((i * 104729) % 991) / 991, ((i * 31) % 17) / 17]);
 
   function layout() {
     if (panels.length < 2) return [{ x: 0, y: 0, w: width, h: height }];
@@ -34,24 +76,84 @@ export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rat
 
   function start(configs, labels = []) {
     stop();
+    lastStart = [configs, labels];
     panels = configs.map((cfg, i) => {
       const worker = new Worker(new URL('./nbody-worker.js', import.meta.url), { type: 'module' });
       const p = { worker, n: 0, group: null, pos: null, info: null, time: 0, waiting: false, label: labels[i] || '', centre: [0, 0, 0], ready: false };
       worker.onmessage = (e) => receive(p, i, e.data);
       worker.onerror = (e) => { onError?.(e.message || 'The simulation worker failed to start.'); };
-      worker.postMessage({ type: 'init', kind: cfg.kind, options: cfg.options || {} });
+      if (physicsOnCard) {
+        // The worker only builds the starting galaxy; the card runs it.
+        const options = counts ? { ...(cfg.options || {}), quality: TIERS[pacer.level] } : cfg.options || {};
+        worker.postMessage({ type: 'ics', kind: cfg.kind, options });
+      } else {
+        worker.postMessage({ type: 'init', kind: cfg.kind, options: cfg.options || {} });
+      }
       return p;
     });
     dirty = true; last = 0; request();
   }
 
   function stop() {
-    for (const p of panels) p.worker.terminate();
+    for (const p of panels) {
+      p.worker?.terminate();
+      p.sim?.dispose();
+      drawing?.forget(p);
+    }
     panels = [];
   }
 
+  // ---- the card's own simulation (?full=exact) ----
+  function cardReady(p, i, msg) {
+    p.worker.terminate(); p.worker = null;
+    try {
+      p.sim = createGpuNBody(gl, msg.ic, { softening: msg.info.softening });
+    } catch (e) {
+      onError?.(e.message); return;
+    }
+    p.n = msg.n; p.group = msg.ic.group; p.mass = msg.ic.mass; p.fixed = msg.ic.fixed; p.info = msg.info;
+    p.ready = true; p.time = 0; p.owed = 0; p.steps = 0; p.E0 = null; p.W0 = 1; p.statsAt = -Infinity; p.stats = null;
+    p.galaxies = msg.info.galaxies || [{ groups: [0, 1] }];
+    p.sim.readStart();   // the state at time 0, for the energy reference
+    const reduced = counts ? pacer.level > 0 : undefined;
+    onReady?.(i, { type: 'ready', n: p.n, group: p.group, info: { ...msg.info, reduced } });
+    dirty = true; request();
+  }
+
+  // What the worker would have sent, worked out from a copy of the card's state.
+  function cardStats(p, i, read) {
+    const n = p.n, pos = new Float64Array(3 * n), mass = p.mass;
+    for (let k = 0; k < n; k++) { pos[3 * k] = read.pos[4 * k]; pos[3 * k + 1] = read.pos[4 * k + 1]; pos[3 * k + 2] = read.pos[4 * k + 2]; }
+    const sim = { n, pos, mass, group: p.group };
+    const centres = p.galaxies.map((g) => centreOf(sim, g.groups, { shrink: 4 }));
+    const now = performance.now();
+    if (!p.stats || p.E0 == null || now - p.statsAt > 100) {
+      let kinetic = 0, potential = 0;
+      for (let k = 0; k < n; k++) {
+        const o = 4 * k, m = mass[k], vx = read.vel[o], vy = read.vel[o + 1], vz = read.vel[o + 2];
+        kinetic += 0.5 * m * (vx * vx + vy * vy + vz * vz);
+        potential += 0.5 * m * read.force[o + 3];
+        for (const f of p.fixed) {
+          const c = f.centre || [0, 0, 0], r = Math.hypot(pos[3 * k] - c[0], pos[3 * k + 1] - c[1], pos[3 * k + 2] - c[2]) + 1e-12;
+          potential += m * (f.type === 'plummer' ? -f.mass / Math.sqrt(r * r + f.scale * f.scale) : -f.mass / (r + f.scale));
+        }
+      }
+      if (p.E0 == null) { p.E0 = kinetic + potential; p.W0 = Math.abs(potential) || 1; }
+      p.stats = { A2: barStrength(sim, p.galaxies[0].groups), energyDrift: (kinetic + potential - p.E0) / p.W0 };
+      p.statsAt = now;
+    }
+    p.centre = frameCentre(centres);
+    p.time = read.time;
+    const steps = read.steps - (p.reported ?? 0);
+    p.reported = read.steps;
+    const stepMs = timer?.ms != null && timedSteps ? timer.ms / timedSteps : null;
+    onFrame?.(i, { type: 'frame', time: read.time, steps, stepMs, stats: { ...p.stats, centres } }, p.info);
+  }
+
   function receive(p, i, msg) {
-    if (msg.type === 'ready') {
+    if (msg.type === 'ics') {
+      if (panels.includes(p)) cardReady(p, i, msg);
+    } else if (msg.type === 'ready') {
       p.n = msg.n; p.group = msg.group; p.info = msg.info; p.ready = true; p.time = 0;
       p.pos = msg.pos || null;
       onReady?.(i, msg);
@@ -84,6 +186,7 @@ export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rat
   }
 
   function draw() {
+    if (drawing) return drawCard();
     if (!ctx || !width || !height) return;
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#07100d'; ctx.fillRect(0, 0, width, height);
@@ -127,13 +230,71 @@ export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rat
     dirty = false;
   }
 
+  // The same picture on the card: background, dots and stars there, labels and divider from a 2D overlay.
+  function drawCard() {
+    if (lost || !width || !height) return;
+    const boxes = layout();
+    const shown = (p) => !!(p.sim || (p.pos && p.group));
+    drawing.draw({
+      width, height, boxes, panels, viewRadius, showHalo, camera: { yaw, tilt, zoom },
+      overlayKey: [width, height, gl.drawingBufferWidth, gl.drawingBufferHeight, panels.length, ...panels.map((p) => `${p.label}|${shown(p)}`)].join(';'),
+      paintOverlay(c) {
+        panels.forEach((p, i) => {
+          const box = boxes[i] || boxes[0];
+          c.save(); c.beginPath(); c.rect(box.x, box.y, box.w, box.h); c.clip();
+          if (!shown(p)) {
+            c.fillStyle = '#8fa98a'; c.font = '11px ui-monospace,monospace'; c.textAlign = 'center';
+            c.fillText('BUILDING THE GALAXY…', box.x + box.w / 2, box.y + box.h / 2);
+            c.textAlign = 'left';
+          }
+          if (p.label) {
+            c.fillStyle = i ? '#e4bdd8' : '#d4e9a5'; c.font = '10px ui-monospace,monospace';
+            c.fillText(p.label, box.x + 18, box.y + 24);
+          }
+          c.restore();
+        });
+        if (panels.length > 1) {
+          c.strokeStyle = '#78946377'; c.lineWidth = 1; c.beginPath();
+          if (width < 560) { c.moveTo(0, height / 2); c.lineTo(width, height / 2); } else { c.moveTo(width / 2, 0); c.lineTo(width / 2, height); }
+          c.stroke();
+        }
+      },
+    });
+    dirty = false;
+  }
+
   function running() { return !paused && visible && !document.hidden; }
+
+  // ?full=exact: every step owed is taken on the card; nothing is dropped, so time runs at the speed asked.
+  function stepOnCard(dt) {
+    const plan = [];
+    for (const p of panels) {
+      if (!p.sim) continue;
+      p.owed += dt * speed * rate(p.info);
+      const k = Math.floor(p.owed / p.info.dt);
+      if (k > 0) { p.owed -= k * p.info.dt; plan.push([p, k]); }
+    }
+    if (!plan.length) return;
+    timer?.begin();
+    let total = 0;
+    for (const [p, k] of plan) { p.sim.step(p.info.dt, k); total += k; }
+    timer?.end();
+    timedSteps = total;
+    dirty = true;
+  }
 
   function loop(now) {
     raf = 0;
     const dt = last ? Math.min((now - last) / 1000, 0.1) : 0; last = now;
+    pacer?.take();   // a weaker-card step decided after the last frame restarts the run here
+    if (physicsOnCard) {
+      panels.forEach((p, i) => { const r = p.sim?.readPoll(); if (r) { cardStats(p, i, r); dirty = true; } });
+      if (running()) stepOnCard(dt);
+      for (const p of panels) if (p.sim && (running() || p.E0 == null)) p.sim.readStart();
+    }
     if (running()) {
       for (const p of panels) {
+        if (p.sim || !p.worker) continue;
         if (!p.ready || p.waiting || !p.info) continue;
         // rate(info) = simulated time units per real second at 1x
         const simDt = dt * speed * rate(p.info);
@@ -143,7 +304,9 @@ export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rat
       }
     }
     if (dirty) draw();
-    if (running() || dirty) request(); else last = 0;
+    if (pacer) pacer.frame(!running() || !panels.length || panels.some((p) => !p.ready));
+    const reading = panels.some((p) => p.sim?.reading);
+    if (running() || dirty || reading) request(); else last = 0;
   }
   function request() { if (!raf && visible && !document.hidden) raf = requestAnimationFrame(loop); }
 
@@ -172,7 +335,7 @@ export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rat
     width = w;
     height = h;
     draw();
-  });
+  }, gl ? (w, h) => (full.has('dpr') ? card.density(w, h) : Math.min(window.devicePixelRatio || 1, 2)) : null);
   new IntersectionObserver(([en]) => { visible = en.isIntersecting; last = 0; if (visible) { dirty = true; request(); } }, { rootMargin: '80px' }).observe(canvas);
   document.addEventListener('visibilitychange', () => { last = 0; if (!document.hidden) { dirty = true; request(); } });
 
@@ -186,7 +349,27 @@ export function createNBodyStage({ canvas, frame = 'origin', viewRadius = 7, rat
     faceOn() { tilt = tilt > 1.4 ? 0.95 : Math.PI / 2; dirty = true; request(); return tilt > 1.4; },
     resetCamera() { yaw = 0.35; tilt = 0.95; zoom = 1; dirty = true; request(); },
     get panels() { return panels; },
+    /** How this stage draws and simulates: for the preview switches and the harness. */
+    get card() { return { drawing: !!drawing, physics: physicsOnCard, counts, level: pacer?.level ?? null, pacer }; },
+    /** For timing one frame by hand (?perf): draw now, then wait for finished pixels. */
+    redraw() { draw(); },
+    finish() {
+      if (gl) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      else ctx?.getImageData(0, 0, 1, 1);
+    },
+    /** ?full=exact, ?perf: `count` steps of the first panel on the card, waited for; milliseconds. */
+    timeSteps(count = 10) {
+      const p = panels.find((q) => q.sim);
+      if (!p) return null;
+      api.finish();
+      const t0 = performance.now();
+      p.sim.step(p.info.dt, count);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      return (performance.now() - t0) / count;
+    },
   };
+  // ?perf: the stages are reachable from the console as gravityStages (collapse first if opened first).
+  if (card?.perf) (window.gravityStages ||= []).push(api);
   return api;
 }
 
