@@ -1,4 +1,5 @@
 import { observeCanvasSize } from './canvas-size.js';
+import { full } from './full.js';
 import { loadSparc, findGalaxy, vBaryonSq, PROFILES, modelV, chi2, fitHalo, accelerationAt, score, CHALLENGES } from './sparc.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -70,7 +71,8 @@ export async function createRealController(section) {
     rMaxScene = rLast * 1.15;
     let seed = 12345 + g.name.length * 97;
     const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    const N = matchMedia('(max-width: 700px)').matches ? 900 : 1500;
+    // ?full=stars (hub #535): phones get the full 1,500 too.
+    const N = matchMedia('(max-width: 700px)').matches && !full.has('stars') ? 900 : 1500;
     stars = [];
     const nGas = Math.round(N * 0.4);
     while (stars.length < N) {

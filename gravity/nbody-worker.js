@@ -4,8 +4,11 @@
  * In:  {type:'init', kind:'bar'|'collision', options}
  *      {type:'tick', simDt, budgetMs = 12}   — advance about simDt time units, at most budgetMs of work
  *      {type:'reset'}                         — rebuild from the last init
+ *      {type:'ics', kind, options}            — only the initial conditions, for the card's own
+ *                                               simulation (nbody-gpu.js); no processor engine
  * Out: {type:'ready', n, group: Uint8Array, mass: Float32Array, info}
  *      {type:'frame', pos: Float32Array (3n, transferred), time, steps, stepMs, stats, profile?}
+ *      {type:'ics', n, ic: {pos, vel (Float64Array 3n), mass, group, fixed}, info}
  *      {type:'error', message}
  *
  * The main thread sends the next tick only after a frame arrives. Steps use a fixed dt:
@@ -46,6 +49,20 @@ export function createHandler(post, now = () => performance.now()) {
     });
   }
 
+  // The same starting galaxy as init, handed to the card; the step and softening come along.
+  function ics(msg) {
+    const kind = msg.kind === 'collision' ? 'collision' : 'bar';
+    const o = msg.options || {};
+    const made = kind === 'bar' ? makeBarExperiment(o.preset || 'none', o) : makeCollision(o);
+    const cfg = { ...SETTINGS[kind], ...(o.engine || {}) };
+    const step = kind === 'bar' ? made.info.tRot / cfg.stepsPerRot : cfg.dt;
+    post({
+      type: 'ics', n: made.mass.length,
+      ic: { pos: made.pos, vel: made.vel, mass: made.mass, group: made.group, fixed: made.fixed },
+      info: { ...made.info, kind, dt: step, theta: 0, softening: cfg.softening, quality: o.quality || 'high' },
+    }, [made.pos.buffer, made.vel.buffer]);
+  }
+
   function tick(msg) {
     if (!sim) return post({ type: 'error', message: 'tick before init' });
     const budget = msg.budgetMs ?? 12;
@@ -74,6 +91,7 @@ export function createHandler(post, now = () => performance.now()) {
       if (msg.type === 'init') init(msg);
       else if (msg.type === 'tick') tick(msg);
       else if (msg.type === 'reset') { if (lastInit) init(lastInit); }
+      else if (msg.type === 'ics') ics(msg);
     } catch (err) {
       post({ type: 'error', message: String(err && err.message || err) });
     }

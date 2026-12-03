@@ -70,7 +70,8 @@ function collapseController() {
   let stepCost = null, timedSteps = 0, totalStepMs = 0, lastCostUpdate = -Infinity;
   const stage = createNBodyStage({
     canvas: $('#collapse-canvas'), frame: 'first', viewRadius: 6, rate: (info) => info.tRot / 6,
-    onReady: () => { $('#collapse-status').textContent = `Running. One turn of the disk takes about six seconds at 1×. The bar usually appears after one and a half to two and a half turns.${small ? ' This device runs fewer stars, so the bar comes out weaker and noisier.' : ''}`; },
+    // With ?full=counts the card picks the number of stars, and the note shows only when it picked fewer.
+    onReady: (i, msg) => { $('#collapse-status').textContent = `Running. One turn of the disk takes about six seconds at 1×. The bar usually appears after one and a half to two and a half turns.${(stage.card.counts ? msg?.info?.reduced : small) ? ' This device runs fewer stars, so the bar comes out weaker and noisier.' : ''}`; },
     onError: (m) => { $('#collapse-status').textContent = `Simulation error: ${m}`; },
     onFrame: (i, msg, info) => {
       const rot = msg.time / info.tRot;
@@ -81,7 +82,8 @@ function collapseController() {
       }
       const now = performance.now();
       // A frame can arrive before a physics step is due. Only completed steps have a timing.
-      if (i === 0 && msg.steps > 0) {
+      // On the card a step's cost is known only where the browser times the card.
+      if (i === 0 && msg.steps > 0 && msg.stepMs != null) {
         timedSteps += msg.steps;
         totalStepMs += msg.steps * msg.stepMs;
         if (now - lastCostUpdate >= 1000) {
